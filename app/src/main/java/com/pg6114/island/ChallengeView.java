@@ -13,7 +13,6 @@ final class ChallengeView extends BaseView {
     private Scoring.Result rate = null;
     private String explain = "";
     private String explainKind = "info";
-    private boolean selfCheck = false;
     private String picked = "";
     private boolean finished = false;
     private List<String> options = new ArrayList<>();
@@ -53,7 +52,7 @@ final class ChallengeView extends BaseView {
         LinearLayout head = Ui.card(m);
         head.addView(Ui.text(m, "闯关挑战 · 第 " + level + " 关", 18, Ui.PRIMARY_DARK, true));
         head.addView(Ui.text(m, level == 1 ? "听英文，选中文意思" : level == 2 ? "听中文，找出英文单词"
-                : "只看英文，先读英文再读中文，两项三星才算学会", 13, Ui.MUTED, false));
+                : "只看英文，先读英文再读中文，两项三星才标记「已掌握」", 13, Ui.MUTED, false));
         head.addView(Ui.text(m, (extraMode() ? "加练组" : "今日 5 词") + " · 第 " + Math.min(q + 1, words().size())
                 + " / " + words().size() + " 题", 12, Ui.MUTED, false));
         page.addView(head);
@@ -68,16 +67,16 @@ final class ChallengeView extends BaseView {
 
         if (finished) {
             LinearLayout f = Ui.card(m);
-            f.addView(Ui.banner(m, "三关全部通关！可以继续挑战下一组 5 词，累积已学会的单词。", "ok"));
+            f.addView(Ui.banner(m, "三关全部通关！可以继续挑战下一组 5 词，累积已掌握的单词。", "ok"));
             f.addView(Ui.button(m, "继续挑战下一组 5 词", Ui.ACCENT, vv -> startExtra()));
-            f.addView(Ui.text(m, "已学会 " + s.learnedCount() + " 词", 13, Ui.MUTED, false));
+            f.addView(Ui.text(m, "已掌握 " + s.masteredCount() + " 词", 13, Ui.MUTED, false));
             page.addView(f);
             return Ui.scroll(m, page);
         }
 
         Vocab.Word w = cur();
         if (w == null) {
-            page.addView(Ui.banner(m, "今日词表尚未准备好，先去「今日学习」看看。", "info"));
+            page.addView(Ui.banner(m, "还没有「已学习但未掌握」的单词。先去「今日学习」跟读满 10 遍，把新词变成「已学习」后再来闯关；家长模式初始化的词是「已掌握」，不进入闯关。", "info"));
             return Ui.scroll(m, page);
         }
 
@@ -159,13 +158,8 @@ final class ChallengeView extends BaseView {
         c.addView(row);
         c.addView(Ui.text(m, "本步重读 " + retries + " / " + Scoring.MAX_RETRIES, 12, Ui.MUTED, false));
         if (rate != null) c.addView(Ui.rateBox(m, rate, rate.std.equals(w.en) ? "en" : "zh"));
-        if (selfCheck) {
-            LinearLayout sc = Ui.row(m);
-            sc.addView(Ui.button(m, "我读对了（自评90分）", Ui.OK,
-                    vv -> selfPass(w, enPassed ? "zh" : "en")), halfLp());
-            sc.addView(Ui.button(m, "再练一次", Ui.SOFT,
-                    vv -> { selfCheck = false; explain = ""; rate = null; refresh(); }), halfLp());
-            c.addView(sc);
+        if (retries >= Scoring.MAX_RETRIES) {
+            c.addView(Ui.button(m, "跳过本题，继续下一题", Ui.SOFT, vv -> skipQuestion()), halfLp());
         }
         return c;
     }
@@ -173,7 +167,7 @@ final class ChallengeView extends BaseView {
     private void listen(final Vocab.Word w, String kind) {
         if (retries >= Scoring.MAX_RETRIES) { toast("本步重读次数已用完"); return; }
         if (kind.equals("zh") && !enPassed) { toast("先跟读英文拿三星"); return; }
-        explain = ""; selfCheck = false;
+        explain = "";
         sp.listen(kind, new Speech.Callback() {
             @Override public void onResult(List<String> alts) {
                 Scoring.Result best = null;
@@ -184,32 +178,36 @@ final class ChallengeView extends BaseView {
                 if (best != null) handle(w, kind, best);
             }
             @Override public void onFail() {
-                selfCheck = true; explainKind = "info";
-                explain = "设备暂不支持自动辨识，可跟读后自评 90 分。"; refresh();
+                explainKind = "info";
+                explain = "设备暂不支持自动辨识或未获得麦克风/语音识别权限，请检查权限后再点麦克风跟读。";
+                refresh();
             }
         });
     }
 
-    private void selfPass(Vocab.Word w, String kind) {
-        String std = kind.equals("en") ? w.en : w.zhMain();
-        handle(w, kind, new Scoring.Result(90, 3, true, std, std));
+    private void skipQuestion() {
+        retries = 0; enPassed = false; rate = null; explain = ""; explainKind = "info";
+        q++;
+        if (q >= words().size()) completeLevel(3);
+        else refresh();
     }
 
     private void handle(Vocab.Word w, String kind, Scoring.Result r) {
-        retries++; rate = r; selfCheck = false;
+        retries++; rate = r;
         if (!r.pass) {
             explainKind = "bad";
-            explain = r.stars + " 星（" + r.score + " 分，未满 90 分），还可重读 "
-                    + Math.max(0, Scoring.MAX_RETRIES - retries) + " 次";
+            int left = Math.max(0, Scoring.MAX_RETRIES - retries);
+            explain = r.stars + " 星（" + r.score + " 分，未满 90 分）"
+                    + (left > 0 ? "，还可重读 " + left + " 次" : "，重读次数已用完，可跳过本题");
             refresh(); return;
         }
         retries = 0; explainKind = "ok";
         if (kind.equals("en")) {
             enPassed = true; explain = "英文三星通过！接着读中文意思"; refresh(); return;
         }
-        boolean fresh = s.markLearned(w.en);
+        boolean fresh = s.markMastered(w.en);
         enPassed = false; rate = null;
-        explain = fresh ? w.en + " 中英双三星，标记为已学会！+2 分" : w.en + " 本题通过！";
+        explain = fresh ? w.en + " 中英双三星，标记为已掌握！+2 分" : w.en + " 本题通过！";
         q++;
         if (q >= words().size()) completeLevel(3);
         else refresh();
@@ -236,11 +234,10 @@ final class ChallengeView extends BaseView {
     }
 
     private void startExtra() {
-        int cursor = s.challengeCursor();
-        List<Integer> idx = v.batch(cursor, 5);
-        List<String> ws = new ArrayList<>();
-        for (int i : idx) ws.add(v.word(i).en);
-        s.setChallengeCursor(cursor + 5);
+        List<String> ws = s.studiedNotMastered(v);
+        ws.removeAll(s.extraWords());
+        if (ws.size() > 5) ws = new ArrayList<>(ws.subList(0, 5));
+        if (ws.isEmpty()) { toast("没有更多「已学习但未掌握」的词啦"); return; }
         s.setExtraWords(ws);
         level = 1; q = 0; finished = false; enPassed = false;
         retries = 0; rate = null; explain = "新的一组 5 词，开始加练！"; explainKind = "info";

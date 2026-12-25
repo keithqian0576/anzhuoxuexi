@@ -18,7 +18,6 @@ final class StudyView extends BaseView {
         Scoring.Result rate = null;
         String explain = "";
         String explainKind = "info";
-        boolean selfCheck = false;
         boolean teaching = false;
     }
 
@@ -39,7 +38,7 @@ final class StudyView extends BaseView {
 
         LinearLayout rule = Ui.card(m);
         rule.addView(Ui.text(m, "今天要处理", 16, Ui.PRIMARY_DARK, true));
-        rule.addView(Ui.text(m, "每天 5 个新词：喇叭教读（先英文后中文）；跟读英文满 90 分后解锁跟读中文，两项都三星算 1 遍，每词 10 遍。闯关第 3 关三星才算「已学会」。",
+        rule.addView(Ui.text(m, "每天 5 个新词：喇叭教读（先英文后中文）；跟读英文满 90 分后解锁跟读中文，两项都三星算 1 遍，每词 10 遍即标记「已学习」；闯关第 3 关三星才标记「已掌握」。",
                 13, Ui.MUTED, false));
         page.addView(rule);
 
@@ -64,7 +63,7 @@ final class StudyView extends BaseView {
             if (a == null) continue;
             for (int i = 0; i < a.length(); i++) {
                 String w = a.optString(i);
-                if (v.has(w) && s.readRounds(w) < Scoring.LEARN_ROUNDS && !s.isLearned(w) && !out.contains(w))
+                if (v.has(w) && s.readRounds(w) < Scoring.LEARN_ROUNDS && !s.isStudied(w) && !out.contains(w))
                     out.add(w);
             }
         }
@@ -78,13 +77,14 @@ final class StudyView extends BaseView {
         CardState c = st(en);
         int rounds = s.readRounds(en);
         boolean done = rounds >= Scoring.LEARN_ROUNDS;
-        boolean learned = s.isLearned(en);
+        boolean studied = s.isStudied(en);
+        boolean mastered = s.isMastered(en);
         Vocab.Level lv = v.levelOf(ii == null ? 0 : ii);
 
         LinearLayout card = Ui.card(m);
         LinearLayout top = Ui.row(m);
-        top.addView(Ui.tag(m, overdue ? "逾期补学" : learned ? "已学会" : done ? "待闯关三星" : (lv == null ? "新词" : lv.key),
-                overdue ? Ui.BAD : learned ? Ui.OK : done ? Ui.ACCENT : Ui.PRIMARY));
+        top.addView(Ui.tag(m, overdue ? "逾期补学" : mastered ? "已掌握" : studied ? "已学习" : done ? "待闯关" : (lv == null ? "新词" : lv.key),
+                overdue ? Ui.BAD : mastered ? Ui.OK : studied ? Ui.ACCENT : done ? Ui.PURPLE : Ui.PRIMARY));
         TextView right = Ui.text(m, "跟读 " + rounds + " / " + Scoring.LEARN_ROUNDS + " 遍", 12, Ui.MUTED, false);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -128,14 +128,8 @@ final class StudyView extends BaseView {
         card.addView(Ui.text(m, c.step.equals("en") ? "当前：先读英文" : "当前：再读中文", 12, Ui.MUTED, false));
         if (c.rate != null) card.addView(Ui.rateBox(m, c.rate, c.rate == null ? "en" : (c.rate.std.equals(w.en) ? "en" : "zh")));
         if (!c.explain.isEmpty()) card.addView(Ui.banner(m, c.explain, c.explainKind));
-        if (c.selfCheck) {
-            LinearLayout sc = Ui.row(m);
-            sc.addView(Ui.button(m, "我读对了（自评90分）", Ui.OK, vv -> selfPass(en, w, c.step)), buttonLp());
-            sc.addView(Ui.button(m, "再练一次", Ui.SOFT, vv -> { c.selfCheck = false; c.explain = ""; c.rate = null; refresh(); }), buttonLp());
-            card.addView(sc);
-        }
-        if (c.retries >= Scoring.MAX_RETRIES && !c.selfCheck) {
-            card.addView(Ui.banner(m, "本步已重读 10 次，可点「再练一次」重来这一遍", "info"));
+        if (c.retries >= Scoring.MAX_RETRIES) {
+            card.addView(Ui.banner(m, "本步已重读 10 次，点上方「教读」重新听一遍，再开始这一遍", "info"));
         }
         return card;
     }
@@ -152,7 +146,14 @@ final class StudyView extends BaseView {
         if (c.teaching) return;
         c.teaching = true;
         refresh();
-        sp.teach(w, () -> { c.teaching = false; refresh(); });
+        sp.teach(w, () -> {
+            c.teaching = false;
+            // 教读后重新开始本步（每次尝试仍是最多 10 次重读）
+            if (c.retries >= Scoring.MAX_RETRIES) {
+                c.retries = 0; c.rate = null; c.explain = "";
+            }
+            refresh();
+        });
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             if (c.teaching) { c.teaching = false; refresh(); }
         }, 6000);
@@ -162,7 +163,7 @@ final class StudyView extends BaseView {
         CardState c = st(en);
         if (c.retries >= Scoring.MAX_RETRIES) { toast("本步重读次数已用完"); return; }
         if (kind.equals("zh") && !c.enPassed) { toast("先跟读英文拿三星"); return; }
-        c.explain = ""; c.selfCheck = false;
+        c.explain = "";
         sp.listen(kind, new Speech.Callback() {
             @Override public void onResult(List<String> alts) {
                 Scoring.Result best = null;
@@ -173,28 +174,22 @@ final class StudyView extends BaseView {
                 if (best != null) handle(en, w, kind, best);
             }
             @Override public void onFail() {
-                c.selfCheck = true;
                 c.explainKind = "info";
-                c.explain = "这台设备暂不支持自动辨识，可跟读后自评 90 分。";
+                c.explain = "设备暂不支持自动辨识或未获得麦克风/语音识别权限，请检查权限后再点麦克风跟读。";
                 refresh();
             }
         });
-    }
-
-    private void selfPass(String en, Vocab.Word w, String kind) {
-        String std = kind.equals("en") ? w.en : w.zhMain();
-        handle(en, w, kind, new Scoring.Result(90, 3, true, std, std));
     }
 
     private void handle(String en, Vocab.Word w, String kind, Scoring.Result r) {
         CardState c = st(en);
         c.retries++;
         c.rate = r;
-        c.selfCheck = false;
         if (!r.pass) {
             c.explainKind = "bad";
-            c.explain = r.stars + " 星（" + r.score + " 分，未满 90 分），还可重读 "
-                    + Math.max(0, Scoring.MAX_RETRIES - c.retries) + " 次";
+            int left = Math.max(0, Scoring.MAX_RETRIES - c.retries);
+            c.explain = r.stars + " 星（" + r.score + " 分，未满 90 分）"
+                    + (left > 0 ? "，还可重读 " + left + " 次" : "，重读次数已用完，点「教读」再听一遍");
             refresh();
             return;
         }
@@ -212,6 +207,7 @@ final class StudyView extends BaseView {
         c.step = "en";
         c.explain = "完成第 " + n + " / " + Scoring.LEARN_ROUNDS + " 遍！";
         if (n >= Scoring.LEARN_ROUNDS && !s.awarded("read_" + en)) {
+            s.markStudied(en);
             s.setAwarded("read_" + en);
             s.addPoints(5, "完成 10 遍跟读 " + en);
             checkAllDone();
@@ -226,7 +222,7 @@ final class StudyView extends BaseView {
             s.setAwarded("all_read");
             s.addPoints(10, "今日 5 词全部完成跟读");
             s.checkIn();
-            toast("今日学习完成！+10 分并打卡");
+            toast("今日学习完成！这 5 个词已标记「已学习」，去闯关读满三星变成「已掌握」吧");
         }
     }
 }

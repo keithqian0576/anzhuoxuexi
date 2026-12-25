@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,10 +48,26 @@ public final class Vocab {
         }
     }
 
+    public static final class Textbook {
+        public final String key, name, desc;
+        public final int count;
+        public final List<Integer> indices;
+        Textbook(JSONObject o) {
+            key = o.optString("key");
+            name = o.optString("name");
+            desc = o.optString("desc");
+            count = o.optInt("count");
+            indices = new ArrayList<>();
+            JSONArray a = o.optJSONArray("indices");
+            if (a != null) for (int i = 0; i < a.length(); i++) indices.add(a.optInt(i));
+        }
+    }
+
     private static Vocab instance;
     private final List<Word> words = new ArrayList<>();
     private final List<Level> levels = new ArrayList<>();
     private final Map<String, Integer> index = new HashMap<>();
+    private final List<Textbook> textbooks = new ArrayList<>();
     private final Random random = new Random();
 
     public static synchronized Vocab get(Context c) {
@@ -71,6 +88,10 @@ public final class Vocab {
         } catch (Exception e) {
             throw new RuntimeException("词库加载失败: " + e.getMessage(), e);
         }
+        try {
+            JSONArray tb = new JSONArray(readAsset(c, "textbooks.json"));
+            for (int i = 0; i < tb.length(); i++) textbooks.add(new Textbook(tb.getJSONObject(i)));
+        } catch (Exception ignored) { }
     }
 
     static String readAsset(Context c, String name) throws Exception {
@@ -86,6 +107,7 @@ public final class Vocab {
     public int size() { return words.size(); }
     public List<Word> all() { return words; }
     public List<Level> levels() { return levels; }
+    public List<Textbook> textbooks() { return textbooks; }
     public Word word(int i) { return (i >= 0 && i < words.size()) ? words.get(i) : null; }
     public Integer indexOf(String en) { return en == null ? null : index.get(en.toLowerCase()); }
     public boolean has(String en) { return index.containsKey(en == null ? "" : en.toLowerCase()); }
@@ -121,22 +143,55 @@ public final class Vocab {
         return out;
     }
 
+    private int weightedPick(List<Integer> pool, Store store) {
+        double[] ws = new double[pool.size()];
+        double total = 0;
+        for (int i = 0; i < pool.size(); i++) {
+            Word w = word(pool.get(i));
+            ws[i] = w == null ? 1 : store.reviewWeight(w.en);
+            total += ws[i];
+        }
+        double x = random.nextDouble() * total;
+        for (int i = 0; i < pool.size(); i++) {
+            x -= ws[i];
+            if (x <= 0) return pool.get(i);
+        }
+        return pool.get(pool.size() - 1);
+    }
+
+    /// 固定 20 词：前一天点过「我不会」的词优先出现，其余按 (1+3*不会)/(1+通过) 加权随机
     public List<Integer> reviewPool(Store store, int count) {
         List<Integer> learned = new ArrayList<>();
         for (Map.Entry<String, Integer> e : index.entrySet()) {
-            if (store.isLearned(e.getKey())) learned.add(e.getValue());
+            Word w = word(e.getValue());
+            if (w != null && store.isMastered(w.en)) learned.add(e.getValue());
         }
-        Collections.shuffle(learned, random);
         List<Integer> out = new ArrayList<>();
         if (learned.isEmpty()) return out;
+
+        List<Integer> priority = new ArrayList<>();
+        org.json.JSONArray y = store.failWordsOn(Store.dayOffset(-1));
+        for (int i = 0; i < y.length(); i++) {
+            Integer k = indexOf(y.optString(i));
+            if (k != null && learned.contains(k) && !priority.contains(k)) priority.add(k);
+        }
+        Collections.sort(priority, (a, b) -> {
+            Word wa = word(a), wb = word(b);
+            double va = wa == null ? 1 : store.reviewWeight(wa.en);
+            double vb = wb == null ? 1 : store.reviewWeight(wb.en);
+            return Double.compare(vb, va);
+        });
+        for (int k : priority) { if (out.size() >= count) break; out.add(k); }
+
         int guard = 0;
-        while (out.size() < count && guard++ < count * 12) {
+        while (out.size() < count && guard++ < count * 30) {
+            List<Integer> pool = new ArrayList<>();
             for (int k : learned) {
-                if (out.size() >= count) break;
-                if (!out.isEmpty() && out.get(out.size() - 1).equals(k)) continue;
-                out.add(k);
+                if (learned.size() >= count) { if (!out.contains(k)) pool.add(k); }
+                else if (out.isEmpty() || !out.get(out.size() - 1).equals(k)) pool.add(k);
             }
-            if (out.size() < count) Collections.shuffle(learned, random);
+            if (pool.isEmpty()) pool.add(learned.get(random.nextInt(learned.size())));
+            out.add(weightedPick(pool, store));
         }
         return out;
     }

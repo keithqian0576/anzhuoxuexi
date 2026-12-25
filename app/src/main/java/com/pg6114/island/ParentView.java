@@ -6,7 +6,9 @@ import android.content.Context;
 import android.text.InputType;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.ArrayAdapter;
 import android.widget.LinearLayout;
+import android.widget.Spinner;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -39,12 +41,57 @@ final class ParentView extends BaseView {
 
         LinearLayout stat = Ui.card(m);
         stat.addView(Ui.text(m, "学习统计", 17, Ui.PRIMARY_DARK, true));
-        stat.addView(Ui.text(m, "总积分 " + s.points() + " · 已学会 " + s.learnedCount()
+        stat.addView(Ui.text(m, "总积分 " + s.points() + " · 已学习 " + s.studiedCount()
+                + " 词 · 已掌握 " + s.masteredCount() + " 词 · 未学习 " + (v.size() - s.studiedCount())
                 + " 词 · 词库共 " + v.size() + " 词", 14, Ui.INK, false));
         stat.addView(Ui.text(m, "今日打卡 " + (s.checkedIn() ? "已完成" : "未完成")
                 + " · 复习 " + (s.reviewDone() ? "已完成" : "未完成")
                 + " · 待确认兑换 " + s.pendingCount() + " 项", 13, Ui.MUTED, false));
         page.addView(stat);
+
+
+        LinearList(page, "初始化已掌握单词");
+        LinearLayout ini = Ui.card(m);
+        ini.addView(Ui.text(m, "按教材顺序把前 N 个词标记为「已掌握」", 13, Ui.MUTED, false));
+        final java.util.List<Vocab.Textbook> books = v.textbooks();
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (Vocab.Textbook b : books) names.add(b.name + "（" + b.count + " 词）");
+        final Spinner spin = new Spinner(m);
+        ArrayAdapter<String> ad = new ArrayAdapter<>(m, android.R.layout.simple_spinner_item, names);
+        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spin.setAdapter(ad);
+        ini.addView(spin);
+        final android.widget.TextView bookDesc = Ui.text(m, "", 12, Ui.MUTED, false);
+        ini.addView(bookDesc);
+        int def = 0;
+        for (int i = 0; i < books.size(); i++) if (books.get(i).key.equals("hujiao_sz2026")) { def = i; break; }
+        spin.setSelection(def);
+        spin.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (position >= 0 && position < books.size()) bookDesc.setText(books.get(position).desc);
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+        ini.addView(Ui.text(m, "宝贝已掌握单词数", 13, Ui.MUTED, false));
+        final EditText cnt = edit("100", false);
+        cnt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        ini.addView(cnt);
+        ini.addView(Ui.button(m, "按教材顺序标记已掌握", Ui.PURPLE, vv -> {
+            if (books.isEmpty()) { toast("教材词表资源缺失"); return; }
+            int pos = spin.getSelectedItemPosition();
+            if (pos < 0 || pos >= books.size()) { toast("请选择教材"); return; }
+            int num = 0;
+            try { num = Integer.parseInt(cnt.getText().toString().trim()); } catch (Exception ignored) { }
+            if (num <= 0) { toast("请填写大于 0 的单词数"); return; }
+            Vocab.Textbook book = books.get(pos);
+            int count = Math.max(0, Math.min(num, book.count));
+            int added = s.initMasteredWords(book.key, num, v);
+            toast("已把" + book.name + "前 " + count + " 个词标记为已掌握（新增 " + added
+                    + " 个），并同步标记已学习；积分与打卡不变");
+            refresh();
+        }), full());
+        ini.addView(Ui.banner(m, "填写 N 并选择教材后，把该教材前 N 个词标记为「已掌握」（同时补上「已学习」），用于初始化已有基础。只追加状态，不改变积分、兑换与打卡；这些词立刻进入复习词池，今日学习与闯关都不会再出现它们。日后复习未通过会自动退回「未掌握」，重新回到闯关。", "info"));
+        page.addView(ini);
 
         LinearList(page, "基本设置");
         LinearLayout set = Ui.card(m);
@@ -132,7 +179,7 @@ final class ParentView extends BaseView {
         bak.addView(imp);
         bak.addView(Ui.button(m, "导入并合并", Ui.OK, vv -> {
             boolean ok = s.importJson(imp.getText().toString().trim());
-            toast(ok ? "导入成功，已学会词与积分已合并" : "格式不对，请检查 JSON");
+            toast(ok ? "导入成功，已学习/已掌握词与积分已合并" : "格式不对，请检查 JSON");
             refresh();
         }), full());
         page.addView(bak);
